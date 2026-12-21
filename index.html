@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>BCA Study Hub — Multi-User Tracker</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+
+  <!-- ============ AUTH SCREEN ============ -->
+  <main id="authScreen" class="auth-wrap" hidden>
+    <div class="auth-card">
+      <p class="eyebrow">BCA · 6-Semester Multi-User Platform</p>
+      <h1>Study Hub</h1>
+      <p class="sub">Sign in to your enrolled semester class. Each semester is strictly isolated with its own syllabus, group chat, AI unit quizzes, and scoreboards.</p>
+
+      <div class="auth-mode-tabs" role="tablist">
+        <button type="button" id="modeSignInTab" class="auth-mode-btn active" role="tab" aria-selected="true">Sign in</button>
+        <button type="button" id="modeSignUpTab" class="auth-mode-btn" role="tab" aria-selected="false">Create account</button>
+      </div>
+
+      <!-- Sign In Form -->
+      <form id="signInForm" novalidate>
+        <label for="loginSemester">Select Your Class / Semester</label>
+        <select id="loginSemester" required></select>
+
+        <label for="loginUsername">Username</label>
+        <input type="text" id="loginUsername" autocomplete="username" placeholder="e.g. yashverma" maxlength="24" required>
+
+        <label for="loginPassword">Password</label>
+        <input type="password" id="loginPassword" autocomplete="current-password" placeholder="Enter your password" required>
+
+        <button type="submit" id="signInBtn" class="btn-primary full-width">Sign in to Class</button>
+      </form>
+
+      <!-- Sign Up Form -->
+      <form id="signUpForm" hidden novalidate>
+        <div class="form-grid-2">
+          <div>
+            <label for="signupName">Full Name</label>
+            <input type="text" id="signupName" autocomplete="name" placeholder="Yash Kumar Verma" maxlength="80" required>
+          </div>
+          <div>
+            <label for="signupSemester">Semester (1–6)</label>
+            <select id="signupSemester" required></select>
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <label for="signupClassLabel">Class / Section</label>
+            <input type="text" id="signupClassLabel" placeholder="e.g. BCA Sem 3 · Sec A" maxlength="40" required>
+          </div>
+          <div>
+            <label for="signupDob">Date of Birth</label>
+            <input type="date" id="signupDob" required>
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <label for="signupPhone">Phone Number</label>
+            <input type="tel" id="signupPhone" autocomplete="tel" placeholder="10-digit mobile number" maxlength="16" required>
+          </div>
+          <div>
+            <label for="signupEmail">Email</label>
+            <input type="email" id="signupEmail" autocomplete="email" placeholder="you@example.com" required>
+          </div>
+        </div>
+
+        <div class="form-grid-2">
+          <div>
+            <label for="signupUsername">Username</label>
+            <input type="text" id="signupUsername" autocomplete="username" placeholder="3–24 chars (a-z, 0-9, _)" maxlength="24" required>
+          </div>
+          <div>
+            <label for="signupPassword">Password</label>
+            <input type="password" id="signupPassword" autocomplete="new-password" placeholder="Min 6 characters" maxlength="128" required>
+          </div>
+        </div>
+
+        <button type="submit" id="signUpBtn" class="btn-primary full-width">Create Class Account</button>
+      </form>
+
+      <div id="authError" class="auth-error" role="alert" aria-live="polite"></div>
+      <p class="auth-note">
+        Class Isolation Rule: Once you pick your semester, you can only enter that semester's portal. To move semesters later, sign in and use <strong>Settings → Change Semester</strong>.
+      </p>
+    </div>
+  </main>
+
+  <!-- ============ LEGACY PROFILE COMPLETION (for older study-tracker.html users) ============ -->
+  <main id="onboardingScreen" class="auth-wrap" hidden>
+    <div class="auth-card">
+      <p class="eyebrow">Account Upgrade</p>
+      <h1>Complete Your Profile</h1>
+      <p class="sub">Your account existed on the previous single-semester tracker. Add your semester and student details once to enter the multi-user hub (your existing Sem 3 data migrates automatically).</p>
+      <form id="onboardingForm" novalidate>
+        <div class="form-grid-2">
+          <div>
+            <label for="onboardName">Full Name</label>
+            <input type="text" id="onboardName" maxlength="80" required>
+          </div>
+          <div>
+            <label for="onboardSemester">Semester (1–6)</label>
+            <select id="onboardSemester" required></select>
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div>
+            <label for="onboardClassLabel">Class / Section</label>
+            <input type="text" id="onboardClassLabel" maxlength="40" required>
+          </div>
+          <div>
+            <label for="onboardDob">Date of Birth</label>
+            <input type="date" id="onboardDob" required>
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div>
+            <label for="onboardPhone">Phone Number</label>
+            <input type="tel" id="onboardPhone" maxlength="16" required>
+          </div>
+          <div>
+            <label for="onboardEmail">Email</label>
+            <input type="email" id="onboardEmail" required>
+          </div>
+        </div>
+        <button type="submit" class="btn-primary full-width">Save Profile &amp; Enter Class</button>
+      </form>
+      <div id="onboardError" class="auth-error" role="alert"></div>
+    </div>
+  </main>
+
+  <!-- ============ MAIN APP ============ -->
+  <div class="wrap" id="app" hidden>
+    <header id="topbar">
+      <div>
+        <p class="eyebrow" id="semesterEyebrow">BCA · Isolated Class Workspace</p>
+        <h1 class="app-title" id="appTitle">Study Tracker</h1>
+      </div>
+      <div class="topbar-right">
+        <span id="classBadge" class="class-badge"></span>
+        <span id="userChip" class="user-chip"></span>
+        <button type="button" id="openSettingsBtn" class="chip-btn">⚙ Settings</button>
+        <button type="button" id="signOutBtn" class="chip-btn">Sign out</button>
+      </div>
+    </header>
+
+    <nav class="top-toggle" aria-label="Main sections">
+      <button type="button" class="toggle-btn active" data-view="tracker">📋 Study Tracker</button>
+      <button type="button" class="toggle-btn" data-view="revision">⚡ PYQs &amp; Important</button>
+      <button type="button" class="toggle-btn" data-view="leaderboard">🏆 Scoreboard</button>
+      <button type="button" class="toggle-btn" data-view="chat">💬 Class Chat</button>
+      <button type="button" class="toggle-btn" data-view="settings">⚙ Settings</button>
+    </nav>
+
+    <!-- ---- VIEW 1: STUDY TRACKER ---- -->
+    <section id="trackerView" class="view-section">
+      <div class="stats">
+        <div class="stat">
+          <div class="num" id="statDone">0</div>
+          <div class="lbl">topics done</div>
+        </div>
+        <div class="stat">
+          <div class="num" id="statTotal">0</div>
+          <div class="lbl">total topics</div>
+        </div>
+        <div class="stat">
+          <div class="num" id="statPct">0%</div>
+          <div class="lbl">overall progress</div>
+          <div class="overall-bar"><div id="overallBarFill" style="width:0%"></div></div>
+        </div>
+        <div class="stat">
+          <div class="num" id="statQuizPts">0</div>
+          <div class="lbl">quiz scoreboard pts</div>
+        </div>
+      </div>
+
+      <p id="saveStatus" class="status-line">Ready</p>
+
+      <div class="backup-bar">
+        <button type="button" id="exportBtn" class="btn-secondary-sm">⬇ Export backup (.json)</button>
+        <button type="button" id="importBtn" class="btn-secondary-sm">⬆ Import backup</button>
+        <input type="file" id="importFile" accept="application/json" hidden>
+      </div>
+
+      <div class="tabs" id="tabs"></div>
+      <div id="panels"></div>
+    </section>
+
+    <!-- ---- VIEW 2: QUICK REVISION (PYQs & IMPORTANT) ---- -->
+    <section id="revisionView" class="view-section" hidden>
+      <div class="tabs" id="revSubjectTabs"></div>
+      <div id="revSubjectPanels"></div>
+    </section>
+
+    <!-- ---- VIEW 3: LEADERBOARDS & SEMESTER SCOREBOARD ---- -->
+    <section id="leaderboardView" class="view-section" hidden>
+      <div class="lb-grid">
+        <div class="panel-card">
+          <div class="panel-card-head">
+            <div>
+              <h2 id="semScoreboardTitle">Semester Scoreboard</h2>
+              <p class="muted-sub">Real-time class scoreboard ranking students in your semester by unit quiz scores &amp; overall progress.</p>
+            </div>
+            <button type="button" id="refreshScoreboardBtn" class="btn-secondary-sm">↻ Refresh</button>
+          </div>
+          <div class="table-scroll">
+            <table class="lb-table" id="semesterScoreboardTable">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Student</th>
+                  <th>Quiz Score</th>
+                  <th>Units Quizzed</th>
+                  <th>Avg Quiz</th>
+                  <th>Syllabus</th>
+                </tr>
+              </thead>
+              <tbody id="semesterScoreboardBody"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="panel-card">
+          <div class="panel-card-head">
+            <div>
+              <h2>Unit Individual Leaderboard</h2>
+              <p class="muted-sub">Compare quiz performance for any unit in your semester.</p>
+            </div>
+          </div>
+          <div class="lb-filters">
+            <select id="lbSubjectSelect" aria-label="Filter leaderboard by subject"></select>
+            <select id="lbUnitSelect" aria-label="Filter leaderboard by unit"></select>
+          </div>
+          <div class="table-scroll">
+            <table class="lb-table" id="unitLeaderboardTable">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Student</th>
+                  <th>Best Score</th>
+                  <th>Time</th>
+                  <th>Attempts</th>
+                </tr>
+              </thead>
+              <tbody id="unitLeaderboardBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ---- VIEW 4: CLASS GROUP CHAT ---- -->
+    <section id="chatView" class="view-section" hidden>
+      <div class="panel-card chat-card">
+        <div class="panel-card-head">
+          <div>
+            <h2 id="chatRoomTitle">Class Group Chat</h2>
+            <p class="muted-sub" id="chatRoomMeta">Strictly isolated to classmates in your semester.</p>
+          </div>
+          <span class="lock-pill">🔒 Class-Isolated</span>
+        </div>
+
+        <div id="chatMessages" class="chat-messages" aria-live="polite"></div>
+
+        <form id="chatForm" class="chat-input-row">
+          <input type="text" id="chatInput" maxlength="600" placeholder="Message your classmates..." autocomplete="off" required>
+          <button type="submit" class="btn-primary">Send</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- ---- VIEW 5: SETTINGS ---- -->
+    <section id="settingsView" class="view-section" hidden>
+      <div class="settings-grid">
+        <div class="panel-card">
+          <h2>Student Profile</h2>
+          <p class="muted-sub">Update your display info or password. Username, Email, and DOB identify your account.</p>
+
+          <form id="profileForm">
+            <div class="form-grid-2">
+              <div>
+                <label for="setUsername">Username</label>
+                <input type="text" id="setUsername" disabled>
+              </div>
+              <div>
+                <label for="setEmail">Email</label>
+                <input type="email" id="setEmail" disabled>
+              </div>
+            </div>
+            <div class="form-grid-2">
+              <div>
+                <label for="setDob">Date of Birth</label>
+                <input type="text" id="setDob" disabled>
+              </div>
+              <div>
+                <label for="setPhone">Phone Number</label>
+                <input type="tel" id="setPhone" maxlength="16" required>
+              </div>
+            </div>
+            <div class="form-grid-2">
+              <div>
+                <label for="setFullName">Full Name</label>
+                <input type="text" id="setFullName" maxlength="80" required>
+              </div>
+              <div>
+                <label for="setClassLabel">Class / Section</label>
+                <input type="text" id="setClassLabel" maxlength="40" required>
+              </div>
+            </div>
+            <hr class="divider">
+            <div class="form-grid-2">
+              <div>
+                <label for="setCurrentPassword">Current Password (only if changing password)</label>
+                <input type="password" id="setCurrentPassword" autocomplete="current-password">
+              </div>
+              <div>
+                <label for="setNewPassword">New Password (optional)</label>
+                <input type="password" id="setNewPassword" autocomplete="new-password" placeholder="Leave blank to keep current">
+              </div>
+            </div>
+            <button type="submit" class="btn-primary">Save Profile</button>
+            <span id="profileFeedback" class="inline-feedback"></span>
+          </form>
+        </div>
+
+        <div class="panel-card">
+          <h2>Change Semester</h2>
+          <p class="muted-sub">Your enrolled semester locks your syllabus, group chat, and scoreboards. Use this setting only when moving to another semester.</p>
+          <div class="current-sem-box" id="currentSemBox"></div>
+
+          <form id="changeSemesterForm">
+            <label for="newSemesterSelect">Target Semester</label>
+            <select id="newSemesterSelect" required></select>
+
+            <label for="semChangePassword">Confirm Password</label>
+            <input type="password" id="semChangePassword" autocomplete="current-password" placeholder="Enter password to confirm switch" required>
+
+            <button type="submit" class="btn-warning">Switch Semester</button>
+            <span id="semesterFeedback" class="inline-feedback"></span>
+          </form>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ============ AI QUIZ DIALOG ============ -->
+  <dialog id="quizDialog" class="modal-dialog" aria-labelledby="quizModalTitle">
+    <div class="modal-head">
+      <div>
+        <p class="eyebrow" id="quizMetaLabel">AI Unit Quiz</p>
+        <h2 id="quizModalTitle">Unit Quiz</h2>
+      </div>
+      <div class="quiz-head-right">
+        <span id="quizTimer" class="timer-pill">00:00</span>
+        <button type="button" id="closeQuizBtn" class="chip-btn">✕ Close</button>
+      </div>
+    </div>
+    <div id="quizBody" class="modal-body"></div>
+  </dialog>
+
+  <!-- ============ CLASS ISOLATION ALERT DIALOG ============ -->
+  <dialog id="alertDialog" class="modal-dialog alert-dialog" aria-labelledby="alertTitle">
+    <div class="modal-head">
+      <h2 id="alertTitle">⚠ Class Access Alert</h2>
+      <button type="button" id="closeAlertBtn" class="chip-btn">✕</button>
+    </div>
+    <p id="alertMessage" class="alert-text"></p>
+    <div class="modal-actions">
+      <button type="button" id="confirmAlertBtn" class="btn-primary">OK, Got It</button>
+    </div>
+  </dialog>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

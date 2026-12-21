@@ -1,0 +1,448 @@
+rules_version = '2';
+
+// =============================================================================
+// Assumed Data Model
+// =============================================================================
+//
+// This security rules file assumes the following Firestore data structures
+// for the BCA 6-Semester Study Hub web application (Firebase Auth + Standard Edition):
+//
+// 1. Collection: users
+//    Document ID: {uid} (must match authenticated request.auth.uid)
+//    Visibility: Private to owner only (contains PII; list/cross-user read/delete denied)
+//    Fields:
+//      - uid: string (required, immutable, == {uid})
+//      - username: string (required, immutable, 3..24 chars)
+//      - usernameLower: string (required, immutable, 3..24 chars, == username.lower())
+//      - fullName: string (required, 2..80 chars)
+//      - classLabel: string (required, 1..40 chars)
+//      - semester: int (required, 1..6; mutable via Settings -> Change Semester)
+//      - dob: string (required, exactly 10 chars, e.g. YYYY-MM-DD)
+//      - phone: string (required, 10..16 chars)
+//      - contactEmail: string (required, 5..120 chars, valid email format)
+//      - createdAt: timestamp (required, immutable)
+//      - updatedAt: timestamp (required)
+//
+// 2. Collection: semesters/{semId}/members
+//    Document ID: {uid} (semId in ['1'..'6'])
+//    Visibility: Readable by authenticated users in the same semester; NO PII stored
+//    Fields:
+//      - uid: string (required, immutable, == {uid})
+//      - username: string (required, 3..24 chars)
+//      - fullName: string (required, 2..80 chars)
+//      - classLabel: string (required, 1..40 chars)
+//      - semester: int (required, immutable within semester doc, == int(semId))
+//      - totalQuizScore: int (required, 0..1000000)
+//      - totalQuizPossible: int (required, 0..1000000)
+//      - unitsQuizzed: int (required, 0..100)
+//      - avgQuizPct: number (required, 0..100)
+//      - topicsDone: int (required, 0..1000)
+//      - topicsTotal: int (required, 0..1000)
+//      - syllabusPct: number (required, 0..100)
+//      - unitBestScores: map (required, max 100 entries)
+//      - updatedAt: timestamp (required)
+//    Note: Owner may delete their old semester member doc after updating users/{uid}.semester.
+//
+// 3. Collection: semesters/{semId}/progress
+//    Document ID: {uid} (semId in ['1'..'6'])
+//    Visibility: Strictly owner-only within matching semester (delete allowed for owner on switch)
+//    Fields:
+//      - subjects: map (required, max 300 entries)
+//      - updatedAt: timestamp (required)
+//
+// 4. Collection: semesters/{semId}/quizAttempts
+//    Document ID: {attemptId} (semId in ['1'..'6'])
+//    Visibility: Readable by classmates in same semester; append-only (update/delete denied)
+//    Fields:
+//      - uid: string (required, == request.auth.uid)
+//      - username: string (required, 3..24 chars)
+//      - fullName: string (required, 2..80 chars)
+//      - semester: int (required, == int(semId))
+//      - subjectCode: string (required, 1..20 chars, ^[a-z0-9_-]+$)
+//      - unitIndex: int (required, 0..4)
+//      - score: int (required, 0..totalQuestions)
+//      - totalQuestions: int (required, 1..20)
+//      - percentage: number (required, 0..100)
+//      - timeTakenSec: int (required, 1..86400)
+//      - createdAt: timestamp (required)
+//
+// 5. Collection: semesters/{semId}/chat
+//    Document ID: {msgId} (semId in ['1'..'6'])
+//    Visibility: Readable by classmates in same semester; append-only (update/delete denied)
+//    Fields:
+//      - uid: string (required, == request.auth.uid)
+//      - username: string (required, 3..24 chars)
+//      - fullName: string (required, 2..80 chars)
+//      - semester: int (required, == int(semId))
+//      - message: string (required, 1..600 chars)
+//      - msgType: string (required, 'chat' or 'system')
+//      - createdAtMs: int (required, > 0)
+//
+// 6. Collection: semesters/{semId}/revision
+//    Document ID: {itemId} (semId in ['1'..'6'])
+//    Visibility: Same semester only; readable if isShared == true OR uid == request.auth.uid
+//                (Client queries MUST filter by isShared == true or uid == request.auth.uid)
+//    Fields:
+//      - uid: string (required, immutable, == request.auth.uid)
+//      - authorName: string (required, 2..80 chars)
+//      - semester: int (required, immutable, == int(semId))
+//      - subjectCode: string (required, immutable, 1..20 chars, ^[a-z0-9_-]+$)
+//      - unitIndex: int (required, immutable, 0..4)
+//      - itemType: string (required, immutable, 'pyq' or 'important')
+//      - question: string (required, 1..1000 chars)
+//      - answer: string (required, 1..4000 chars)
+//      - isShared: bool (required)
+//      - createdAt: timestamp (required, immutable)
+//
+// 7. Collections: trackerData/{uid} and revisionData/{uid}
+//    Document ID: {uid}
+//    Visibility: Legacy study-tracker.html owner-only migration collections (max 500 keys)
+//
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Helper Functions
+    // =========================================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.uid;
+    }
+
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function validStringLength(field, minLen, maxLen) {
+      return request.resource.data[field] is string &&
+        request.resource.data[field].size() >= minLen &&
+        request.resource.data[field].size() <= maxLen;
+    }
+
+    function isValidEmail(email) {
+      return email is string &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function isValidSemId(semId) {
+      return semId is string && semId.matches('^[1-6]$');
+    }
+
+    function userSemester() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data.semester;
+    }
+
+    function inSemester(semId) {
+      return isAuthenticated() &&
+        isValidSemId(semId) &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        userSemester() == int(semId);
+    }
+
+    // =========================================================================
+    // Domain Validators (Applied on both create and update)
+    // =========================================================================
+
+    function isValidUser(data, uid) {
+      let allowed = [
+        'uid', 'username', 'usernameLower', 'fullName', 'classLabel',
+        'semester', 'dob', 'phone', 'contactEmail', 'createdAt', 'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(allowed) &&
+        data.uid is string &&
+        data.uid == uid &&
+        data.uid.size() >= 1 &&
+        data.uid.size() <= 128 &&
+        data.semester is int &&
+        data.semester >= 1 &&
+        data.semester <= 6 &&
+        validStringLength('username', 3, 24) &&
+        validStringLength('usernameLower', 3, 24) &&
+        data.usernameLower == data.username.lower() &&
+        validStringLength('fullName', 2, 80) &&
+        validStringLength('classLabel', 1, 40) &&
+        validStringLength('dob', 10, 10) &&
+        validStringLength('phone', 10, 16) &&
+        validStringLength('contactEmail', 5, 120) &&
+        isValidEmail(data.contactEmail) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data, uid, semId) {
+      let allowed = [
+        'uid', 'username', 'fullName', 'classLabel', 'semester',
+        'totalQuizScore', 'totalQuizPossible', 'unitsQuizzed', 'avgQuizPct',
+        'topicsDone', 'topicsTotal', 'syllabusPct', 'unitBestScores', 'updatedAt'
+      ];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(allowed) &&
+        data.uid is string &&
+        data.uid == uid &&
+        data.uid.size() >= 1 &&
+        data.uid.size() <= 128 &&
+        validStringLength('username', 3, 24) &&
+        validStringLength('fullName', 2, 80) &&
+        validStringLength('classLabel', 1, 40) &&
+        data.semester is int &&
+        data.semester == int(semId) &&
+        data.totalQuizScore is int &&
+        data.totalQuizScore >= 0 &&
+        data.totalQuizScore <= 1000000 &&
+        data.totalQuizPossible is int &&
+        data.totalQuizPossible >= 0 &&
+        data.totalQuizPossible <= 1000000 &&
+        data.unitsQuizzed is int &&
+        data.unitsQuizzed >= 0 &&
+        data.unitsQuizzed <= 100 &&
+        data.avgQuizPct is number &&
+        data.avgQuizPct >= 0 &&
+        data.avgQuizPct <= 100 &&
+        data.topicsDone is int &&
+        data.topicsDone >= 0 &&
+        data.topicsDone <= 1000 &&
+        data.topicsTotal is int &&
+        data.topicsTotal >= 0 &&
+        data.topicsTotal <= 1000 &&
+        data.syllabusPct is number &&
+        data.syllabusPct >= 0 &&
+        data.syllabusPct <= 100 &&
+        data.unitBestScores is map &&
+        data.unitBestScores.size() <= 100 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidProgress(data) {
+      let allowed = ['subjects', 'updatedAt'];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(allowed) &&
+        data.subjects is map &&
+        data.subjects.size() <= 300 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidQuizAttempt(data, semId) {
+      let allowed = [
+        'uid', 'username', 'fullName', 'semester', 'subjectCode',
+        'unitIndex', 'score', 'totalQuestions', 'percentage',
+        'timeTakenSec', 'createdAt'
+      ];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(allowed) &&
+        data.uid is string &&
+        data.uid == request.auth.uid &&
+        data.uid.size() >= 1 &&
+        data.uid.size() <= 128 &&
+        validStringLength('username', 3, 24) &&
+        validStringLength('fullName', 2, 80) &&
+        data.semester is int &&
+        data.semester == int(semId) &&
+        validStringLength('subjectCode', 1, 20) &&
+        data.subjectCode.matches('^[a-z0-9_-]+$') &&
+        data.unitIndex is int &&
+        data.unitIndex >= 0 &&
+        data.unitIndex <= 4 &&
+        data.totalQuestions is int &&
+        data.totalQuestions >= 1 &&
+        data.totalQuestions <= 20 &&
+        data.score is int &&
+        data.score >= 0 &&
+        data.score <= data.totalQuestions &&
+        data.percentage is number &&
+        data.percentage >= 0 &&
+        data.percentage <= 100 &&
+        data.timeTakenSec is int &&
+        data.timeTakenSec >= 1 &&
+        data.timeTakenSec <= 86400 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidChatMessage(data, semId) {
+      let allowed = [
+        'uid', 'username', 'fullName', 'semester',
+        'message', 'msgType', 'createdAtMs'
+      ];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(allowed) &&
+        data.uid is string &&
+        data.uid == request.auth.uid &&
+        data.uid.size() >= 1 &&
+        data.uid.size() <= 128 &&
+        validStringLength('username', 3, 24) &&
+        validStringLength('fullName', 2, 80) &&
+        data.semester is int &&
+        data.semester == int(semId) &&
+        validStringLength('message', 1, 600) &&
+        data.msgType is string &&
+        data.msgType in ['chat', 'system'] &&
+        data.createdAtMs is int &&
+        data.createdAtMs > 0;
+    }
+
+    function isValidRevisionItem(data, semId) {
+      let allowed = [
+        'uid', 'authorName', 'semester', 'subjectCode', 'unitIndex',
+        'itemType', 'question', 'answer', 'isShared', 'createdAt'
+      ];
+      return hasOnlyAllowedFields(allowed) &&
+        hasRequiredFields(allowed) &&
+        data.uid is string &&
+        data.uid == request.auth.uid &&
+        data.uid.size() >= 1 &&
+        data.uid.size() <= 128 &&
+        validStringLength('authorName', 2, 80) &&
+        data.semester is int &&
+        data.semester == int(semId) &&
+        validStringLength('subjectCode', 1, 20) &&
+        data.subjectCode.matches('^[a-z0-9_-]+$') &&
+        data.unitIndex is int &&
+        data.unitIndex >= 0 &&
+        data.unitIndex <= 4 &&
+        data.itemType is string &&
+        data.itemType in ['pyq', 'important'] &&
+        validStringLength('question', 1, 1000) &&
+        validStringLength('answer', 1, 4000) &&
+        data.isShared is bool &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidLegacyDoc(data) {
+      return data is map && data.size() <= 500;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    // Private student profile (contains PII; owner-only get/create/update)
+    match /users/{uid} {
+      allow get: if isOwner(uid);
+      allow list: if false;
+      allow create: if isOwner(uid) &&
+        uidUnchanged() &&
+        isValidUser(request.resource.data, uid);
+      allow update: if isOwner(uid) &&
+        uidNotModified() &&
+        areImmutableFieldsUnchanged(['uid', 'username', 'usernameLower', 'createdAt']) &&
+        isValidUser(request.resource.data, uid);
+      allow delete: if false;
+    }
+
+    // Semester-isolated class workspaces (Semesters 1..6)
+    match /semesters/{semId} {
+
+      // Class roster & scoreboard stats (NO PII)
+      match /members/{uid} {
+        allow read: if inSemester(semId);
+        allow create: if isOwner(uid) &&
+          inSemester(semId) &&
+          uidUnchanged() &&
+          isValidMember(request.resource.data, uid, semId);
+        allow update: if isOwner(uid) &&
+          inSemester(semId) &&
+          uidNotModified() &&
+          areImmutableFieldsUnchanged(['uid', 'semester']) &&
+          isValidMember(request.resource.data, uid, semId);
+        // Allow owner cleanup of old semester member entry after switching semesters
+        allow delete: if isOwner(uid) && isValidSemId(semId);
+      }
+
+      // Per-user private syllabus topic progress
+      match /progress/{uid} {
+        allow read: if isOwner(uid) && inSemester(semId);
+        allow create: if isOwner(uid) &&
+          inSemester(semId) &&
+          isValidProgress(request.resource.data);
+        allow update: if isOwner(uid) &&
+          inSemester(semId) &&
+          isValidProgress(request.resource.data);
+        // Allow owner cleanup when switching semesters
+        allow delete: if isOwner(uid) && isValidSemId(semId);
+      }
+
+      // Immutable unit quiz attempt logs
+      match /quizAttempts/{attemptId} {
+        allow read: if inSemester(semId);
+        allow create: if inSemester(semId) &&
+          uidUnchanged() &&
+          isValidQuizAttempt(request.resource.data, semId);
+        allow update, delete: if false;
+      }
+
+      // Class-isolated group chat messages (append-only)
+      match /chat/{msgId} {
+        allow read: if inSemester(semId);
+        allow create: if inSemester(semId) &&
+          uidUnchanged() &&
+          isValidChatMessage(request.resource.data, semId);
+        allow update, delete: if false;
+      }
+
+      // Shared and private PYQs / Very Important Q&As
+      match /revision/{itemId} {
+        allow read: if inSemester(semId) &&
+          (resource.data.isShared == true || isDocOwner());
+        allow create: if inSemester(semId) &&
+          uidUnchanged() &&
+          isValidRevisionItem(request.resource.data, semId);
+        allow update: if inSemester(semId) &&
+          isDocOwner() &&
+          uidNotModified() &&
+          areImmutableFieldsUnchanged([
+            'uid', 'semester', 'subjectCode', 'unitIndex', 'itemType', 'createdAt'
+          ]) &&
+          isValidRevisionItem(request.resource.data, semId);
+        allow delete: if inSemester(semId) && isDocOwner();
+      }
+    }
+
+    // Legacy backwards-compatibility collections for migrating old study-tracker.html data
+    match /trackerData/{uid} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) &&
+        isValidLegacyDoc(request.resource.data);
+      allow delete: if isOwner(uid);
+    }
+
+    match /revisionData/{uid} {
+      allow read: if isOwner(uid);
+      allow create, update: if isOwner(uid) &&
+        isValidLegacyDoc(request.resource.data);
+      allow delete: if isOwner(uid);
+    }
+
+    // Default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
