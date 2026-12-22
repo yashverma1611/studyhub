@@ -1,6 +1,4 @@
-import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.13.0/firebase-app.js';
 import {
-  getAuth,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   onAuthStateChanged,
@@ -11,7 +9,6 @@ import {
   EmailAuthProvider,
 } from 'https://www.gstatic.com/firebasejs/10.13.0/firebase-auth.js';
 import {
-  getFirestore,
   collection,
   doc,
   getDoc,
@@ -28,27 +25,20 @@ import {
   serverTimestamp,
 } from 'https://www.gstatic.com/firebasejs/10.13.0/firebase-firestore.js';
 
+import { auth, db, isAdminRoute } from './firebase-init.js';
 import { SEMESTERS } from './syllabus-data.js';
-import { getSubjectUnits, getCuratedRevisionForUnit } from './revision-helpers.js';
+import { getSubjectUnits } from './revision-helpers.js';
 import { generateUnitQuiz, gradeQuiz } from './quiz-engine.js';
 
-/* =========================================================================
-   Firebase Project Config (from study-tracker.html: study-tracker-75137)
-   ========================================================================= */
-const firebaseConfig = {
-  apiKey: 'AIzaSyARagYTHHDl-9XkWQhGD_2orqBOKx8KHxY',
-  authDomain: 'study-tracker-75137.firebaseapp.com',
-  projectId: 'study-tracker-75137',
-  storageBucket: 'study-tracker-75137.firebasestorage.app',
-  messagingSenderId: '855042461100',
-  appId: '1:855042461100:web:50ec1bc6f9858f88ed7e09',
-};
-
-const fbApp = initializeApp(firebaseConfig);
-const auth = getAuth(fbApp);
-const db = getFirestore(fbApp);
-
-const REV_UNITS = ['Unit I', 'Unit II', 'Unit III', 'Unit IV', 'Unit V'];
+const PDF_UNIT_OPTIONS = [
+  ['all', 'All Units & Full Subject'],
+  ['-1', 'Full Subject'],
+  ['0', 'Unit I'],
+  ['1', 'Unit II'],
+  ['2', 'Unit III'],
+  ['3', 'Unit IV'],
+  ['4', 'Unit V'],
+];
 const CLASS_LOCK_KEY = 'bca_pages_active_class_lock';
 const PROGRESS_CACHE_PREFIX = 'bca-pages-progress:';
 const USERNAME_RE = /^[a-zA-Z0-9_]{3,24}$/;
@@ -60,13 +50,14 @@ const state = {
   profile: null,
   progressSubjects: {},
   members: [],
-  revisionRemoteItems: [],
+  studyPdfs: [],
   chatMessages: [],
   activeSubject: null,
   activeView: 'tracker',
-  activeRevSubject: null,
-  activeRevUnit: 0,
-  activeRevType: 'pyq',
+  activePdfSubject: null,
+  activePdfUnit: 'all',
+  activePdfType: 'all',
+  activePdfBlobUrl: null,
   quizQuestions: [],
   quizMeta: null,
   quizTimerHandle: null,
@@ -538,8 +529,9 @@ async function enterAuthenticatedWorkspace(fbUser, profile) {
   const sem = Number(profile.semester);
   const meta = semesterMeta(sem);
   state.activeSubject = meta.subjects[0]?.code || null;
-  state.activeRevSubject = meta.subjects[0]?.code || null;
-  state.activeRevUnit = 0;
+  state.activePdfSubject = meta.subjects[0]?.code || null;
+  state.activePdfUnit = 'all';
+  state.activePdfType = 'all';
   state.progressSubjects = loadLocalProgressCache(fbUser.uid, sem);
   state.members = [];
   state.chatMessages = [];
@@ -656,18 +648,18 @@ function updateQuizStatCard() {
 
 function switchView(viewName) {
   state.activeView = viewName;
-  document.querySelectorAll('.toggle-btn').forEach((btn) => {
+  document.querySelectorAll('#app .toggle-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.view === viewName);
   });
   el('trackerView').hidden = viewName !== 'tracker';
-  el('revisionView').hidden = viewName !== 'revision';
+  el('pdfsView').hidden = viewName !== 'pdfs';
   el('leaderboardView').hidden = viewName !== 'leaderboard';
   el('chatView').hidden = viewName !== 'chat';
   el('settingsView').hidden = viewName !== 'settings';
 
-  if (viewName === 'revision') {
-    renderRevisionTabs();
-    loadRevisionItems();
+  if (viewName === 'pdfs') {
+    renderPdfTabs();
+    loadStudyPdfs();
   } else if (viewName === 'leaderboard') {
     initLeaderboardSelectors();
     renderSemesterScoreboard();
@@ -680,7 +672,7 @@ function switchView(viewName) {
   }
 }
 
-document.querySelectorAll('.toggle-btn').forEach((btn) => {
+document.querySelectorAll('#app .toggle-btn').forEach((btn) => {
   btn.addEventListener('click', () => switchView(btn.dataset.view));
 });
 el('openSettingsBtn').addEventListener('click', () => switchView('settings'));
@@ -763,7 +755,7 @@ function renderSubjectPanels(meta) {
     const head = document.createElement('div');
     head.className = 'subject-head';
     const h2 = document.createElement('h2');
-    h2.textContent = subj.name;
+    h2.textContent = subj.paper_code ? `${subj.paper_code} · ${subj.name}` : subj.name;
     const subPct = document.createElement('span');
     subPct.className = 'sub-pct';
     subPct.textContent = `${sDone} / ${subj.topics.length} topics`;
@@ -863,7 +855,35 @@ function renderSubjectPanels(meta) {
 
       const rowsWrap = document.createElement('div');
       rowsWrap.className = 'rows';
-      u.items.forEach((item) => rowsWrap.appendChild(makeTopicRow(subj, item)));
+      const groups = Array.isArray(u.mainTopics) && u.mainTopics.length > 0
+        ? u.mainTopics
+        : [{ title: 'Core Topics', items: u.items }];
+
+      groups.forEach((mt) => {
+        const mtBox = document.createElement('div');
+        mtBox.className = 'main-topic-group';
+        mtBox.style.setProperty('--accent', subj.accent);
+
+        const mtHead = document.createElement('div');
+        mtHead.className = 'main-topic-head';
+
+        const mtTitle = document.createElement('span');
+        mtTitle.className = 'main-topic-title';
+        mtTitle.textContent = mt.title;
+
+        const mtDone = (mt.items || []).filter((it) => Boolean(subjData[String(it.sno)]?.done)).length;
+        const mtCount = document.createElement('span');
+        mtCount.className = 'main-topic-count';
+        mtCount.textContent = `${mtDone}/${(mt.items || []).length}`;
+
+        mtHead.appendChild(mtTitle);
+        mtHead.appendChild(mtCount);
+        mtBox.appendChild(mtHead);
+
+        (mt.items || []).forEach((item) => mtBox.appendChild(makeTopicRow(subj, item)));
+        rowsWrap.appendChild(mtBox);
+      });
+
       det.appendChild(rowsWrap);
       panel.appendChild(det);
     });
@@ -1253,339 +1273,290 @@ el('closeQuizBtn').addEventListener('click', () => {
 el('closeAlertBtn').addEventListener('click', () => el('alertDialog').close());
 el('confirmAlertBtn').addEventListener('click', () => el('alertDialog').close());
 
-/* ======================== QUICK REVISION (PYQs & IMPORTANT) ======================== */
+el('closePdfBtn').addEventListener('click', () => {
+  el('pdfViewerBody').innerHTML = '';
+  revokeActivePdfBlob();
+  el('pdfViewerDialog').close();
+});
 
-function parseQABlock(text) {
-  const normalized = (text || '').replace(/\r\n/g, '\n').trim();
-  if (!normalized) return [];
-  const regex = /Q\s*\d*\s*[:.)]\s*([\s\S]*?)\n\s*A(?:ns(?:wer)?)?\s*\d*\s*[:.)]\s*([\s\S]*?)(?=\n\s*Q\s*\d*\s*[:.)]|$)/gi;
-  const out = [];
-  let m;
-  while ((m = regex.exec(normalized)) !== null) {
-    const q = m[1].trim();
-    const a = m[2].trim();
-    if (q && a) out.push({ q, a });
-  }
-  return out;
+/* ======================== PYQs & IMPORTANT PDF LIBRARY ======================== */
+
+function formatFileSize(bytes) {
+  const n = Number(bytes || 0);
+  if (!n) return 'External Link';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function renderRevisionTabs() {
-  const tabsEl = el('revSubjectTabs');
+function pdfUnitLabel(unitIndex) {
+  const idx = Number(unitIndex);
+  if (idx === -1) return 'Full Subject';
+  const roman = ['I', 'II', 'III', 'IV', 'V'];
+  return roman[idx] ? `Unit ${roman[idx]}` : `Unit ${idx + 1}`;
+}
+
+function revokeActivePdfBlob() {
+  if (state.activePdfBlobUrl) {
+    URL.revokeObjectURL(state.activePdfBlobUrl);
+    state.activePdfBlobUrl = null;
+  }
+}
+
+function decodePdfBase64Bytes(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  if (
+    bytes.length < 5 ||
+    bytes[0] !== 0x25 ||
+    bytes[1] !== 0x50 ||
+    bytes[2] !== 0x44 ||
+    bytes[3] !== 0x46 ||
+    bytes[4] !== 0x2d
+  ) {
+    throw new Error('Stored PDF payload has an invalid %PDF- header.');
+  }
+  return bytes;
+}
+
+function resolvePdfHref(pdf, { cacheForModal = false } = {}) {
+  if (pdf.storageMode === 'inline' && typeof pdf.pdfBase64 === 'string' && pdf.pdfBase64.length >= 10) {
+    const bytes = decodePdfBase64Bytes(pdf.pdfBase64);
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' }));
+    if (cacheForModal) {
+      revokeActivePdfBlob();
+      state.activePdfBlobUrl = url;
+    }
+    return { url, isBlob: true };
+  }
+  if (typeof pdf.downloadUrl === 'string' && pdf.downloadUrl.startsWith('https://')) {
+    return { url: pdf.downloadUrl, isBlob: false };
+  }
+  throw new Error('PDF download link is unavailable or unsafe.');
+}
+
+function renderPdfTabs() {
+  const tabsEl = el('pdfSubjectTabs');
   tabsEl.innerHTML = '';
   const meta = semesterMeta(state.profile.semester);
 
   meta.subjects.forEach((subj) => {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'tab' + (subj.code === state.activeRevSubject ? ' active' : '');
+    btn.className = 'tab' + (subj.code === state.activePdfSubject ? ' active' : '');
     const dot = document.createElement('span');
     dot.className = 'dot';
     dot.style.background = subj.accent;
     const lbl = document.createElement('span');
-    lbl.textContent = subj.name;
+    lbl.textContent = subj.paper_code ? `${subj.paper_code} · ${subj.name}` : subj.name;
     btn.appendChild(dot);
     btn.appendChild(lbl);
     btn.addEventListener('click', () => {
-      state.activeRevSubject = subj.code;
-      state.activeRevUnit = 0;
-      renderRevisionTabs();
-      loadRevisionItems();
+      state.activePdfSubject = subj.code;
+      state.activePdfUnit = 'all';
+      renderPdfTabs();
+      renderPdfPanels();
     });
     tabsEl.appendChild(btn);
   });
 }
 
-async function loadRevisionItems() {
-  if (!state.profile || !state.activeRevSubject) return;
+async function loadStudyPdfs() {
+  if (!state.profile) return;
   const semKey = String(state.profile.semester);
-  const revRef = collection(db, 'semesters', semKey, 'revision');
-
   try {
-    // Query shared items and user's own items separately so Firestore security rules pass cleanly without composite indexes
-    const [sharedSnap, mineSnap] = await Promise.all([
-      getDocs(query(revRef, where('isShared', '==', true))),
-      getDocs(query(revRef, where('uid', '==', state.profile.uid))),
-    ]);
-
-    const merged = new Map();
-    [...sharedSnap.docs, ...mineSnap.docs].forEach((d) => {
-      const data = d.data();
-      if (data.subjectCode === state.activeRevSubject && Number(data.unitIndex) === state.activeRevUnit) {
-        merged.set(d.id, {
-          id: d.id,
-          ...data,
-          isCurated: false,
-          canEdit: data.uid === state.profile.uid,
-        });
-      }
-    });
-    state.revisionRemoteItems = Array.from(merged.values()).sort((a, b) => {
-      const ta = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
-      const tb = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
-      return tb - ta;
-    });
+    const snap = await getDocs(collection(db, 'semesters', semKey, 'pdfs'));
+    state.studyPdfs = snap.docs
+      .map((d) => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => {
+        const ta = a.createdAt?.toMillis ? a.createdAt.toMillis() : 0;
+        const tb = b.createdAt?.toMillis ? b.createdAt.toMillis() : 0;
+        return tb - ta;
+      });
   } catch (err) {
-    state.revisionRemoteItems = [];
+    state.studyPdfs = [];
     el('saveStatus').textContent = formatFirestoreError(err);
   }
-  renderRevisionPanels();
+  renderPdfPanels();
 }
 
-function renderRevisionPanels() {
-  const wrap = el('revSubjectPanels');
+function renderPdfPanels() {
+  const wrap = el('pdfSubjectPanels');
   wrap.innerHTML = '';
 
   const unitTabs = document.createElement('div');
   unitTabs.className = 'rev-unit-tabs';
-  REV_UNITS.forEach((u, idx) => {
+  PDF_UNIT_OPTIONS.forEach(([val, lbl]) => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'rev-unit-pill' + (idx === state.activeRevUnit ? ' active' : '');
-    b.textContent = u;
+    b.className = 'rev-unit-pill' + (val === state.activePdfUnit ? ' active' : '');
+    b.textContent = lbl;
     b.addEventListener('click', () => {
-      state.activeRevUnit = idx;
-      loadRevisionItems();
+      state.activePdfUnit = val;
+      renderPdfPanels();
     });
     unitTabs.appendChild(b);
   });
   wrap.appendChild(unitTabs);
 
-  const curated = getCuratedRevisionForUnit(
-    state.profile.semester,
-    state.activeRevSubject,
-    state.activeRevUnit
-  );
-  const pyqAll = [
-    ...curated.pyq,
-    ...state.revisionRemoteItems.filter((i) => i.itemType === 'pyq'),
-  ];
-  const impAll = [
-    ...curated.important,
-    ...state.revisionRemoteItems.filter((i) => i.itemType === 'important'),
-  ];
+  const bySubjectAndUnit = state.studyPdfs.filter((p) => {
+    if (state.activePdfSubject && p.subjectCode !== state.activePdfSubject) return false;
+    if (state.activePdfUnit !== 'all' && String(p.unitIndex) !== String(state.activePdfUnit)) return false;
+    return true;
+  });
+
+  const pyqCount = bySubjectAndUnit.filter((p) => p.pdfType === 'pyq').length;
+  const impCount = bySubjectAndUnit.filter((p) => p.pdfType === 'important').length;
 
   const typeTabs = document.createElement('div');
   typeTabs.className = 'rev-type-tabs';
   [
-    ['pyq', 'PYQs', pyqAll.length],
-    ['important', 'Very Important', impAll.length],
+    ['all', 'All PDFs', bySubjectAndUnit.length],
+    ['pyq', 'PYQs PDFs', pyqCount],
+    ['important', 'Important Questions PDFs', impCount],
   ].forEach(([key, label, count]) => {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'rev-type-pill' + (state.activeRevType === key ? ' active' : '');
+    b.className = 'rev-type-pill' + (state.activePdfType === key ? ' active' : '');
     b.textContent = `${label} `;
     const cSpan = document.createElement('span');
     cSpan.className = 'rev-count';
     cSpan.textContent = String(count);
     b.appendChild(cSpan);
     b.addEventListener('click', () => {
-      state.activeRevType = key;
-      renderRevisionPanels();
+      state.activePdfType = key;
+      renderPdfPanels();
     });
     typeTabs.appendChild(b);
   });
   wrap.appendChild(typeTabs);
 
-  const activeList = state.activeRevType === 'pyq' ? pyqAll : impAll;
+  const filtered = state.activePdfType === 'all'
+    ? bySubjectAndUnit
+    : bySubjectAndUnit.filter((p) => p.pdfType === state.activePdfType);
+
   const listEl = document.createElement('div');
-  if (activeList.length === 0) {
+  listEl.className = 'pdf-list';
+  if (filtered.length === 0) {
     const empty = document.createElement('p');
     empty.className = 'muted-sub';
-    empty.textContent = 'No questions added yet for this unit.';
+    empty.textContent = 'No PDFs uploaded by admin for this subject/filter yet.';
     listEl.appendChild(empty);
   } else {
-    activeList.forEach((entry) => listEl.appendChild(makeQACard(entry)));
+    filtered.forEach((pdf) => listEl.appendChild(makePdfCard(pdf)));
   }
   wrap.appendChild(listEl);
-  wrap.appendChild(makeRevisionAddBox());
 }
 
-function makeQACard(entry) {
+function makePdfCard(pdf) {
   const card = document.createElement('div');
-  card.className = 'qa-card';
+  card.className = 'pdf-card';
 
-  const qRow = document.createElement('div');
-  qRow.className = 'qa-q';
+  const main = document.createElement('div');
+  main.className = 'pdf-card-main';
 
-  const qLeft = document.createElement('div');
-  const qText = document.createElement('div');
-  qText.textContent = entry.question;
-  const tag = document.createElement('span');
-  tag.className = 'qa-meta-tag';
-  tag.textContent = entry.isCurated
-    ? 'Curated Bank'
-    : `Added by ${entry.authorName}${entry.isShared ? ' · Shared in class' : ' · Private'}`;
-  qLeft.appendChild(qText);
-  qLeft.appendChild(tag);
-  qRow.appendChild(qLeft);
+  const titleRow = document.createElement('div');
+  titleRow.className = 'pdf-title-row';
 
-  if (entry.canEdit) {
-    const actions = document.createElement('span');
-    actions.className = 'qa-actions';
-    const editBtn = document.createElement('button');
-    editBtn.type = 'button';
-    editBtn.textContent = '✎';
-    const delBtn = document.createElement('button');
-    delBtn.type = 'button';
-    delBtn.textContent = '✕';
+  const badge = document.createElement('span');
+  badge.className = `pdf-badge ${pdf.pdfType === 'important' ? 'important' : 'pyq'}`;
+  badge.textContent = pdf.pdfType === 'important' ? 'Important Qs' : 'PYQ PDF';
 
-    editBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openQAEditMode(card, entry);
-    });
-    delBtn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      if (!window.confirm('Delete this question?')) return;
-      await deleteDoc(doc(db, 'semesters', String(state.profile.semester), 'revision', entry.id));
-      await loadRevisionItems();
-    });
+  const title = document.createElement('span');
+  title.className = 'pdf-title';
+  title.textContent = pdf.title;
 
-    actions.appendChild(editBtn);
-    actions.appendChild(delBtn);
-    qRow.appendChild(actions);
-  }
+  titleRow.appendChild(badge);
+  titleRow.appendChild(title);
 
-  const aBox = document.createElement('div');
-  aBox.className = 'qa-a';
-  aBox.textContent = entry.answer;
-  qRow.addEventListener('click', (e) => {
-    if (e.target.closest('.qa-actions')) return;
-    card.classList.toggle('open');
+  const meta = document.createElement('div');
+  meta.className = 'pdf-meta';
+  meta.textContent = `${pdfUnitLabel(pdf.unitIndex)} · ${pdf.fileName || 'study.pdf'} · ${formatFileSize(pdf.fileSize)} · Uploaded by @${pdf.uploadedBy || 'admin'}`;
+
+  main.appendChild(titleRow);
+  main.appendChild(meta);
+
+  const actions = document.createElement('div');
+  actions.className = 'pdf-actions';
+
+  const openBtn = document.createElement('button');
+  openBtn.type = 'button';
+  openBtn.className = 'btn-primary';
+  openBtn.textContent = '📄 Open PDF';
+  openBtn.addEventListener('click', () => {
+    try {
+      openPdfViewerModal(pdf);
+    } catch (err) {
+      showClassAlert(err.message, 'PDF Viewer Error');
+    }
   });
 
-  card.appendChild(qRow);
-  card.appendChild(aBox);
+  const dlBtn = document.createElement('button');
+  dlBtn.type = 'button';
+  dlBtn.className = 'btn-secondary-sm';
+  dlBtn.textContent = pdf.storageMode === 'url' ? '↗ Open Link' : '⬇ Download';
+  dlBtn.addEventListener('click', () => {
+    try {
+      const { url, isBlob } = resolvePdfHref(pdf, { cacheForModal: false });
+      const a = document.createElement('a');
+      a.href = url;
+      if (pdf.storageMode === 'url') {
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+      } else {
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.download = pdf.fileName || `${pdf.subjectCode}.pdf`;
+      }
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      if (isBlob) {
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+      }
+    } catch (err) {
+      showClassAlert(err.message, 'PDF Download Error');
+    }
+  });
+
+  actions.appendChild(openBtn);
+  actions.appendChild(dlBtn);
+  card.appendChild(main);
+  card.appendChild(actions);
   return card;
 }
 
-function openQAEditMode(card, entry) {
-  card.innerHTML = '';
-  const qInput = document.createElement('textarea');
-  qInput.value = entry.question;
-  const aInput = document.createElement('textarea');
-  aInput.value = entry.answer;
+function openPdfViewerModal(pdf) {
+  const { url } = resolvePdfHref(pdf, { cacheForModal: true });
+  el('pdfModalMeta').textContent = `BCA Semester ${pdf.semester} · ${String(pdf.subjectCode || '').toUpperCase()} · ${pdfUnitLabel(pdf.unitIndex)}`;
+  el('pdfModalTitle').textContent = pdf.title;
 
-  const btnRow = document.createElement('div');
-  btnRow.style.display = 'flex';
-  btnRow.style.gap = '8px';
+  const newTab = el('pdfOpenTabLink');
+  newTab.href = url;
 
-  const saveBtn = document.createElement('button');
-  saveBtn.type = 'button';
-  saveBtn.className = 'btn-primary';
-  saveBtn.textContent = 'Save';
-  saveBtn.addEventListener('click', async () => {
-    const q = qInput.value.trim();
-    const a = aInput.value.trim();
-    if (!q || !a) return;
-    await updateDoc(doc(db, 'semesters', String(state.profile.semester), 'revision', entry.id), {
-      question: q.slice(0, 1000),
-      answer: a.slice(0, 4000),
-    });
-    await loadRevisionItems();
-  });
+  const dl = el('pdfDownloadLink');
+  dl.href = url;
+  if (pdf.storageMode === 'url') {
+    dl.target = '_blank';
+    dl.rel = 'noopener noreferrer';
+    dl.removeAttribute('download');
+  } else {
+    dl.removeAttribute('target');
+    dl.setAttribute('download', pdf.fileName || `${pdf.subjectCode}.pdf`);
+  }
 
-  const cancelBtn = document.createElement('button');
-  cancelBtn.type = 'button';
-  cancelBtn.className = 'btn-secondary-sm';
-  cancelBtn.textContent = 'Cancel';
-  cancelBtn.addEventListener('click', () => renderRevisionPanels());
+  const body = el('pdfViewerBody');
+  body.innerHTML = '';
+  const frame = document.createElement('iframe');
+  frame.className = 'pdf-frame';
+  frame.title = pdf.title;
+  frame.src = url;
+  body.appendChild(frame);
 
-  btnRow.appendChild(saveBtn);
-  btnRow.appendChild(cancelBtn);
-  card.appendChild(qInput);
-  card.appendChild(aInput);
-  card.appendChild(btnRow);
-}
-
-function makeRevisionAddBox() {
-  const box = document.createElement('div');
-  box.className = 'qa-add-box';
-
-  const hint = document.createElement('p');
-  hint.className = 'qa-add-hint';
-  hint.textContent = 'Paste Q&As below. Format: "Q: question text" on one line, then "A: answer text" (repeat for bulk add).';
-
-  const ta = document.createElement('textarea');
-  ta.className = 'qa-paste-area';
-  ta.placeholder = 'Q: Explain polymorphism.\nA: Ability of one interface to take multiple forms...';
-
-  const shareLbl = document.createElement('label');
-  shareLbl.className = 'share-toggle';
-  const shareCb = document.createElement('input');
-  shareCb.type = 'checkbox';
-  shareCb.checked = true;
-  const shareSpan = document.createElement('span');
-  shareSpan.textContent = `Share with ${semesterMeta(state.profile.semester).title} classmates`;
-  shareLbl.appendChild(shareCb);
-  shareLbl.appendChild(shareSpan);
-
-  const parseBtn = document.createElement('button');
-  parseBtn.type = 'button';
-  parseBtn.className = 'btn-secondary-sm';
-  parseBtn.textContent = 'Parse questions';
-
-  const preview = document.createElement('div');
-  parseBtn.addEventListener('click', () => {
-    const parsed = parseQABlock(ta.value);
-    preview.innerHTML = '';
-    if (parsed.length === 0) {
-      const err = document.createElement('p');
-      err.className = 'auth-error';
-      err.textContent = 'Could not find Q:/A: pairs — make sure Q: and A: start on separate lines.';
-      preview.appendChild(err);
-      return;
-    }
-
-    parsed.forEach((p) => {
-      const item = document.createElement('div');
-      item.className = 'qa-preview-item';
-      const pq = document.createElement('div');
-      pq.className = 'qa-preview-q';
-      pq.textContent = p.q;
-      const pa = document.createElement('div');
-      pa.className = 'qa-preview-a';
-      pa.textContent = p.a;
-      item.appendChild(pq);
-      item.appendChild(pa);
-      preview.appendChild(item);
-    });
-
-    const confirmBtn = document.createElement('button');
-    confirmBtn.type = 'button';
-    confirmBtn.className = 'btn-primary';
-    confirmBtn.textContent = `Add ${parsed.length} to ${state.activeRevType === 'pyq' ? 'PYQs' : 'Very Important'}`;
-    confirmBtn.addEventListener('click', async () => {
-      const semKey = String(state.profile.semester);
-      const revRef = collection(db, 'semesters', semKey, 'revision');
-      await Promise.all(
-        parsed.map((p) =>
-          addDoc(revRef, {
-            uid: state.profile.uid,
-            authorName: state.profile.fullName,
-            semester: state.profile.semester,
-            subjectCode: state.activeRevSubject,
-            unitIndex: state.activeRevUnit,
-            itemType: state.activeRevType,
-            question: p.q.slice(0, 1000),
-            answer: p.a.slice(0, 4000),
-            isShared: Boolean(shareCb.checked),
-            createdAt: serverTimestamp(),
-          })
-        )
-      );
-      ta.value = '';
-      preview.innerHTML = '';
-      await loadRevisionItems();
-    });
-    preview.appendChild(confirmBtn);
-  });
-
-  box.appendChild(hint);
-  box.appendChild(ta);
-  box.appendChild(shareLbl);
-  box.appendChild(parseBtn);
-  box.appendChild(preview);
-  return box;
+  el('pdfViewerDialog').showModal();
 }
 
 /* ======================== LEADERBOARDS & SCOREBOARD ======================== */
@@ -2010,7 +1981,7 @@ window.addEventListener('storage', (ev) => {
 populateSemesterSelects();
 
 onAuthStateChanged(auth, async (fbUser) => {
-  if (state.authFlowGuard) return;
+  if (isAdminRoute() || state.authFlowGuard) return;
   if (!fbUser) {
     clearSubscriptions();
     setActiveClassLock(null);
@@ -2023,6 +1994,17 @@ onAuthStateChanged(auth, async (fbUser) => {
   try {
     const userSnap = await getDoc(doc(db, 'users', fbUser.uid));
     if (!userSnap.exists()) {
+      // If an admin signed in and navigated back to student root without signing out, avoid student onboarding
+      try {
+        const admSnap = await getDoc(doc(db, 'admins', fbUser.uid));
+        if (admSnap.exists()) {
+          await signOut(auth);
+          showScreen('auth');
+          return;
+        }
+      } catch {
+        // ignore if not admin
+      }
       state.fbUser = fbUser;
       openLegacyOnboarding(fbUser, fbUser.displayName || 'student', 3);
       return;
@@ -2041,5 +2023,14 @@ onAuthStateChanged(auth, async (fbUser) => {
   } catch (err) {
     showScreen('auth');
     el('authError').textContent = formatFirestoreError(err);
+  }
+});
+
+window.addEventListener('hashchange', async () => {
+  if (isAdminRoute()) return;
+  if (state.profile && state.fbUser) {
+    showScreen('app');
+  } else {
+    showScreen('auth');
   }
 });

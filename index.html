@@ -152,7 +152,7 @@
 
     <nav class="top-toggle" aria-label="Main sections">
       <button type="button" class="toggle-btn active" data-view="tracker">📋 Study Tracker</button>
-      <button type="button" class="toggle-btn" data-view="revision">⚡ PYQs &amp; Important</button>
+      <button type="button" class="toggle-btn" data-view="pdfs">📄 PYQs &amp; Important PDFs</button>
       <button type="button" class="toggle-btn" data-view="leaderboard">🏆 Scoreboard</button>
       <button type="button" class="toggle-btn" data-view="chat">💬 Class Chat</button>
       <button type="button" class="toggle-btn" data-view="settings">⚙ Settings</button>
@@ -192,10 +192,10 @@
       <div id="panels"></div>
     </section>
 
-    <!-- ---- VIEW 2: QUICK REVISION (PYQs & IMPORTANT) ---- -->
-    <section id="revisionView" class="view-section" hidden>
-      <div class="tabs" id="revSubjectTabs"></div>
-      <div id="revSubjectPanels"></div>
+    <!-- ---- VIEW 2: PYQs & IMPORTANT PDF LIBRARY ---- -->
+    <section id="pdfsView" class="view-section" hidden>
+      <div class="tabs" id="pdfSubjectTabs"></div>
+      <div id="pdfSubjectPanels"></div>
     </section>
 
     <!-- ---- VIEW 3: LEADERBOARDS & SEMESTER SCOREBOARD ---- -->
@@ -376,6 +376,264 @@
     </div>
   </dialog>
 
+  <!-- ============ HIDDEN ADMIN LOGIN PORTAL (#admin-portal) ============ -->
+  <main id="adminPortalScreen" class="auth-wrap" hidden>
+    <div class="auth-card">
+      <p class="eyebrow">Restricted Access · Admin Portal</p>
+      <h1>Admin Sign In</h1>
+      <p class="sub">Two-factor authentication: verify your admin username &amp; password, followed by a 6-digit email OTP.</p>
+
+      <form id="adminPasswordForm" novalidate>
+        <label for="adminUsername">Admin Username</label>
+        <input type="text" id="adminUsername" autocomplete="username" placeholder="Admin username" maxlength="24" required>
+
+        <label for="adminPassword">Admin Password</label>
+        <input type="password" id="adminPassword" autocomplete="current-password" placeholder="Admin password" required>
+
+        <button type="submit" id="adminStep1Btn" class="btn-primary full-width">Continue to Email OTP</button>
+      </form>
+
+      <form id="adminOtpForm" hidden novalidate>
+        <p id="adminOtpHint" class="muted-sub">Enter the 6-digit OTP sent to your email.</p>
+        <label for="adminOtpInput">6-Digit Email OTP</label>
+        <input type="text" id="adminOtpInput" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="123456" autocomplete="one-time-code" required>
+        <button type="submit" id="adminVerifyOtpBtn" class="btn-primary full-width">Verify OTP &amp; Open Admin Panel</button>
+        <div class="auth-otp-actions">
+          <button type="button" id="adminResendOtpBtn" class="btn-secondary-sm">Resend OTP</button>
+          <button type="button" id="adminBackToStep1Btn" class="btn-secondary-sm">Use another account</button>
+        </div>
+      </form>
+
+      <div id="adminAuthError" class="auth-error" role="alert" aria-live="polite"></div>
+      <div class="auth-otp-actions">
+        <button type="button" id="adminBackStudentBtn" class="btn-secondary-sm">← Back to Student Portal</button>
+      </div>
+    </div>
+  </main>
+
+  <!-- ============ HIDDEN ADMIN DASHBOARD ============ -->
+  <div class="wrap" id="adminApp" hidden>
+    <header id="adminTopbar" class="admin-topbar">
+      <div>
+        <p class="eyebrow">Administration · All 6 BCA Semesters</p>
+        <h1 class="app-title">Admin Control Panel</h1>
+      </div>
+      <div class="topbar-right">
+        <span id="adminChip" class="class-badge"></span>
+        <button type="button" id="adminRefreshBtn" class="chip-btn">↻ Refresh</button>
+        <button type="button" id="adminSignOutBtn" class="chip-btn">Sign out</button>
+      </div>
+    </header>
+
+    <div class="stats">
+      <div class="stat">
+        <div class="num" id="adminTotalStudents">0</div>
+        <div class="lbl">total students</div>
+      </div>
+      <div class="stat">
+        <div class="num" id="adminClassCount">0</div>
+        <div class="lbl">active classes/sections</div>
+      </div>
+      <div class="stat">
+        <div class="num" id="adminTotalQuizzes">0</div>
+        <div class="lbl">quiz attempts across classes</div>
+      </div>
+    </div>
+
+    <div id="adminSemDistribution" class="rev-unit-tabs"></div>
+    <p id="adminStatusLine" class="status-line">Ready</p>
+
+    <nav class="top-toggle" aria-label="Admin sections">
+      <button type="button" id="adminTabStudents" class="toggle-btn active">👥 Students by Class</button>
+      <button type="button" id="adminTabScoreboard" class="toggle-btn">🏆 Scoreboards &amp; Leaderboards</button>
+      <button type="button" id="adminTabPdfs" class="toggle-btn">📄 Upload PYQs &amp; Important PDFs</button>
+    </nav>
+
+    <section id="adminStudentsView" class="panel-card">
+      <div class="panel-card-head">
+        <div>
+          <h2>Enrolled Students &amp; Class Directory</h2>
+          <p class="muted-sub">Filter by semester or class/section and inspect full student details.</p>
+        </div>
+        <button type="button" id="adminExportCsvBtn" class="btn-secondary-sm">⬇ Export CSV</button>
+      </div>
+
+      <div class="admin-filter-bar">
+        <select id="adminFilterSemester" aria-label="Filter by semester"></select>
+        <select id="adminFilterClass" aria-label="Filter by class or section"></select>
+        <input type="text" id="adminSearchInput" placeholder="Search name, username, email, or phone…">
+      </div>
+
+      <div class="table-scroll">
+        <table class="lb-table">
+          <thead>
+            <tr>
+              <th>Student</th>
+              <th>Class / Semester</th>
+              <th>DOB</th>
+              <th>Phone</th>
+              <th>Email</th>
+              <th>Syllabus</th>
+              <th>Quiz Score</th>
+              <th>Details</th>
+            </tr>
+          </thead>
+          <tbody id="adminStudentsBody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="adminScoreboardView" hidden>
+      <div class="panel-card" style="margin-bottom:16px;">
+        <div class="panel-card-head">
+          <div>
+            <h2>Semester Overall Scoreboard</h2>
+            <p class="muted-sub">Inspect quiz rankings and progress across every BCA semester.</p>
+          </div>
+        </div>
+        <div class="admin-filter-bar">
+          <select id="adminLbSemester" aria-label="Select semester scoreboard"></select>
+        </div>
+        <div class="table-scroll">
+          <table class="lb-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Student</th>
+                <th>Class / Section</th>
+                <th>Quiz Score</th>
+                <th>Avg Quiz</th>
+                <th>Syllabus</th>
+              </tr>
+            </thead>
+            <tbody id="adminSemScoreboardBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel-card">
+        <h2>Unit Individual Leaderboard</h2>
+        <p class="muted-sub">Inspect unit-by-unit quiz rankings in the selected semester.</p>
+        <div class="lb-filters">
+          <select id="adminLbSubject" aria-label="Select subject"></select>
+          <select id="adminLbUnit" aria-label="Select unit"></select>
+        </div>
+        <div class="table-scroll">
+          <table class="lb-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Student</th>
+                <th>Best Score</th>
+                <th>Time</th>
+                <th>Attempts</th>
+              </tr>
+            </thead>
+            <tbody id="adminUnitLeaderboardBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="adminPdfsView" hidden>
+      <div class="panel-card" style="margin-bottom:16px;">
+        <h2>Upload PYQs or Important Questions PDF</h2>
+        <p class="muted-sub">Select a <code>.pdf</code> file (files ≤ 650 KB save directly into Firestore on the free Spark plan; larger files upload to Firebase Storage) OR paste an <code>https://</code> Google Drive / PDF link.</p>
+
+        <form id="adminPdfForm" novalidate>
+          <div class="form-grid-2">
+            <div>
+              <label for="adminPdfSemester">Semester</label>
+              <select id="adminPdfSemester" required></select>
+            </div>
+            <div>
+              <label for="adminPdfSubject">Subject</label>
+              <select id="adminPdfSubject" required></select>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <div>
+              <label for="adminPdfUnit">Unit Scope</label>
+              <select id="adminPdfUnit" required>
+                <option value="-1">Full Subject (All Units)</option>
+                <option value="0">Unit I</option>
+                <option value="1">Unit II</option>
+                <option value="2">Unit III</option>
+                <option value="3">Unit IV</option>
+                <option value="4">Unit V</option>
+              </select>
+            </div>
+            <div>
+              <label for="adminPdfType">Category</label>
+              <select id="adminPdfType" required>
+                <option value="pyq">PYQs PDF (Previous Year Questions)</option>
+                <option value="important">Important Questions PDF</option>
+              </select>
+            </div>
+          </div>
+
+          <label for="adminPdfTitle">PDF Title</label>
+          <input type="text" id="adminPdfTitle" maxlength="140" placeholder="e.g. Python Programming 2024 End-Sem PYQ Paper" required>
+
+          <div class="form-grid-2">
+            <div>
+              <label for="adminPdfFile">Select PDF File (.pdf)</label>
+              <input type="file" id="adminPdfFile" accept="application/pdf,.pdf">
+            </div>
+            <div>
+              <label for="adminPdfUrl">Or External HTTPS PDF Link (optional)</label>
+              <input type="url" id="adminPdfUrl" maxlength="1000" placeholder="https://...">
+            </div>
+          </div>
+
+          <button type="submit" id="adminPdfUploadBtn" class="btn-primary">Upload PDF</button>
+          <span id="adminPdfFeedback" class="inline-feedback"></span>
+        </form>
+      </div>
+
+      <div class="panel-card">
+        <div class="panel-card-head">
+          <div>
+            <h2>Uploaded Study PDFs</h2>
+            <p class="muted-sub">Manage all PYQs and Important Questions PDFs visible to students.</p>
+          </div>
+          <select id="adminPdfFilterSem" aria-label="Filter uploaded PDFs by semester"></select>
+        </div>
+        <div id="adminPdfsList" class="pdf-list"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- ============ PDF VIEWER MODAL ============ -->
+  <dialog id="pdfViewerDialog" class="modal-dialog pdf-dialog" aria-labelledby="pdfModalTitle">
+    <div class="modal-head">
+      <div>
+        <p class="eyebrow" id="pdfModalMeta">Study PDF</p>
+        <h2 id="pdfModalTitle">PDF Viewer</h2>
+      </div>
+      <div class="quiz-head-right">
+        <a id="pdfOpenTabLink" class="btn-secondary-sm" href="#" target="_blank" rel="noopener noreferrer">↗ New Tab</a>
+        <a id="pdfDownloadLink" class="btn-secondary-sm" href="#" download>⬇ Download</a>
+        <button type="button" id="closePdfBtn" class="chip-btn">✕ Close</button>
+      </div>
+    </div>
+    <div id="pdfViewerBody" class="modal-body"></div>
+  </dialog>
+
+  <!-- ============ ADMIN STUDENT DETAIL MODAL ============ -->
+  <dialog id="adminStudentDialog" class="modal-dialog" aria-labelledby="adminStuModalName">
+    <div class="modal-head">
+      <div>
+        <p class="eyebrow" id="adminStuModalSub">Student Record</p>
+        <h2 id="adminStuModalName">Student Details</h2>
+      </div>
+      <button type="button" id="closeAdminStuModalBtn" class="chip-btn">✕ Close</button>
+    </div>
+    <div id="adminStuModalBody" class="modal-body"></div>
+  </dialog>
+
   <script type="module" src="./app.js"></script>
+  <script type="module" src="./admin.js"></script>
 </body>
 </html>

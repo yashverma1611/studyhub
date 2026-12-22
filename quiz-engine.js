@@ -1,5 +1,4 @@
 import { SEMESTERS } from './syllabus-data.js';
-import { CURATED_REVISION } from './revision-seed.js';
 import { CURATED_MCQS } from './quiz-bank.js';
 import { getSubjectUnits } from './revision-helpers.js';
 
@@ -18,44 +17,14 @@ function synthesizeQuestions(semester, subjectCode, unitIndex, needed, existingP
   if (!subj || !targetUnit) return [];
 
   const generated = [];
-  const qaPool = [];
-  const curated = CURATED_REVISION[`${subjectCode}:${unitIndex}`];
-  if (curated) {
-    qaPool.push(...(curated.pyq || []), ...(curated.important || []));
-  }
-
-  const distractorAnswers = [];
-  for (const [k, bundle] of Object.entries(CURATED_REVISION)) {
-    if (k !== `${subjectCode}:${unitIndex}`) {
-      for (const [, a] of [...(bundle.pyq || []), ...(bundle.important || [])]) {
-        const shortA = a.split('.')[0].trim();
-        if (shortA.length >= 20 && shortA.length <= 130) {
-          distractorAnswers.push(shortA);
-        }
-      }
-    }
-  }
-  const shuffledDistractors = shuffled(distractorAnswers);
-
-  for (const [qText, aText] of qaPool) {
-    if (generated.length >= needed) break;
-    const shortCorrect = aText.split('.')[0].trim();
-    if (shortCorrect.length < 18 || shortCorrect.length > 135) continue;
-    const prompt = `Which statement accurately answers: ${qText}`;
-    if (existingPrompts.has(prompt)) continue;
-    const dPool = shuffledDistractors.filter((d) => d !== shortCorrect).slice(0, 3);
-    if (dPool.length < 3) continue;
-    existingPrompts.add(prompt);
-    generated.push([prompt, [shortCorrect, dPool[0], dPool[1], dPool[2]], aText]);
-  }
-
   const unitTopics = shuffled(targetUnit.topics);
   const otherTopics = shuffled(
     units.filter((u) => u.unitIndex !== unitIndex).flatMap((u) => u.topics)
   );
 
+  // Type A: Identify topic belonging to this unit
   if (unitTopics.length > 0 && otherTopics.length >= 3 && generated.length < needed) {
-    const prompt = `In ${subj.name}, which topic is covered under ${targetUnit.unitName}?`;
+    const prompt = `In ${subj.name}, which sub-topic is covered under ${targetUnit.unitName}?`;
     if (!existingPrompts.has(prompt)) {
       existingPrompts.add(prompt);
       generated.push([
@@ -66,6 +35,7 @@ function synthesizeQuestions(semester, subjectCode, unitIndex, needed, existingP
     }
   }
 
+  // Type B: Which unit covers this sub-topic
   if (units.length >= 4) {
     const otherUnitNames = units.filter((u) => u.unitIndex !== unitIndex).map((u) => u.unitName);
     for (const t of unitTopics) {
@@ -82,8 +52,37 @@ function synthesizeQuestions(semester, subjectCode, unitIndex, needed, existingP
     }
   }
 
+  // Type C: Main Topic -> Sub-topic mapping within unit / subject
+  const mainTopics = targetUnit.mainTopics || [];
+  if (mainTopics.length >= 2) {
+    const otherUnitMains = units
+      .filter((u) => u.unitIndex !== unitIndex)
+      .flatMap((u) => (u.mainTopics || []).map((mt) => mt.title));
+
+    for (const mt of shuffled(mainTopics)) {
+      if (generated.length >= needed) break;
+      const subItems = mt.items || [];
+      if (subItems.length === 0) continue;
+      const chosenItem = subItems[Math.floor(Math.random() * subItems.length)];
+      const sameUnitOthers = mainTopics.filter((m) => m.title !== mt.title).map((m) => m.title);
+      const distractorPool = Array.from(new Set([...sameUnitOthers, ...otherUnitMains]));
+      if (distractorPool.length < 3) continue;
+
+      const dMains = shuffled(distractorPool).slice(0, 3);
+      const prompt = `In ${subj.name} (${targetUnit.unitName}), sub-topic '${chosenItem.name}' falls under which main topic?`;
+      if (existingPrompts.has(prompt)) continue;
+      existingPrompts.add(prompt);
+      generated.push([
+        prompt,
+        [mt.title, dMains[0], dMains[1], dMains[2]],
+        `'${chosenItem.name}' is grouped under the main topic '${mt.title}' in ${targetUnit.unitName}.`,
+      ]);
+    }
+  }
+
+  // Type D: Which topic is NOT in this unit
   if (unitTopics.length >= 3 && otherTopics.length > 0 && generated.length < needed) {
-    const prompt = `Which of the following topics is NOT part of ${targetUnit.unitName} in ${subj.name}?`;
+    const prompt = `Which of the following sub-topics is NOT part of ${targetUnit.unitName} in ${subj.name}?`;
     if (!existingPrompts.has(prompt)) {
       const inside = shuffled(unitTopics).slice(0, 3);
       existingPrompts.add(prompt);
@@ -95,6 +94,7 @@ function synthesizeQuestions(semester, subjectCode, unitIndex, needed, existingP
     }
   }
 
+  // Type E: Subject classification within semester
   if (sem && sem.subjects.length >= 4) {
     const otherSubjNames = sem.subjects.filter((s) => s.code !== subjectCode).map((s) => s.name);
     for (const t of unitTopics) {

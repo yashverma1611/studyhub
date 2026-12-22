@@ -9,7 +9,8 @@ rules_version = '2';
 //
 // 1. Collection: users
 //    Document ID: {uid} (must match authenticated request.auth.uid)
-//    Visibility: Private to owner only (contains PII; list/cross-user read/delete denied)
+//    Visibility: Get allowed for owner or active admin (isAdmin()); list allowed
+//                for active admins only (contains PII; cross-student read/delete denied)
 //    Fields:
 //      - uid: string (required, immutable, == {uid})
 //      - username: string (required, immutable, 3..24 chars)
@@ -25,7 +26,7 @@ rules_version = '2';
 //
 // 2. Collection: semesters/{semId}/members
 //    Document ID: {uid} (semId in ['1'..'6'])
-//    Visibility: Readable by authenticated users in the same semester; NO PII stored
+//    Visibility: Readable by authenticated users in the same semester or active admins; NO PII stored
 //    Fields:
 //      - uid: string (required, immutable, == {uid})
 //      - username: string (required, 3..24 chars)
@@ -45,14 +46,14 @@ rules_version = '2';
 //
 // 3. Collection: semesters/{semId}/progress
 //    Document ID: {uid} (semId in ['1'..'6'])
-//    Visibility: Strictly owner-only within matching semester (delete allowed for owner on switch)
+//    Visibility: Owner-only within matching semester, or active admins (delete allowed for owner on switch)
 //    Fields:
 //      - subjects: map (required, max 300 entries)
 //      - updatedAt: timestamp (required)
 //
 // 4. Collection: semesters/{semId}/quizAttempts
 //    Document ID: {attemptId} (semId in ['1'..'6'])
-//    Visibility: Readable by classmates in same semester; append-only (update/delete denied)
+//    Visibility: Readable by classmates in same semester or active admins; append-only (update/delete denied)
 //    Fields:
 //      - uid: string (required, == request.auth.uid)
 //      - username: string (required, 3..24 chars)
@@ -78,25 +79,42 @@ rules_version = '2';
 //      - msgType: string (required, 'chat' or 'system')
 //      - createdAtMs: int (required, > 0)
 //
-// 6. Collection: semesters/{semId}/revision
-//    Document ID: {itemId} (semId in ['1'..'6'])
-//    Visibility: Same semester only; readable if isShared == true OR uid == request.auth.uid
-//                (Client queries MUST filter by isShared == true or uid == request.auth.uid)
+// 6. Collection: semesters/{semId}/pdfs
+//    Document ID: {pdfId} (semId in ['1'..'6'])
+//    Visibility: Readable by students in the same semester or active admins (isAdmin());
+//                admin-only create/delete; immutable (update denied)
 //    Fields:
 //      - uid: string (required, immutable, == request.auth.uid)
-//      - authorName: string (required, 2..80 chars)
-//      - semester: int (required, immutable, == int(semId))
-//      - subjectCode: string (required, immutable, 1..20 chars, ^[a-z0-9_-]+$)
-//      - unitIndex: int (required, immutable, 0..4)
-//      - itemType: string (required, immutable, 'pyq' or 'important')
-//      - question: string (required, 1..1000 chars)
-//      - answer: string (required, 1..4000 chars)
-//      - isShared: bool (required)
+//      - uploadedBy: string (required, 2..80 chars)
+//      - semester: int (required, == int(semId))
+//      - subjectCode: string (required, 1..20 chars, ^[a-z0-9_-]+$)
+//      - unitIndex: int (required, -1..4; -1 = Full Subject/All Units, 0..4 = Unit I..V)
+//      - pdfType: string (required, 'pyq' or 'important')
+//      - title: string (required, 1..140 chars)
+//      - fileName: string (required, 1..180 chars)
+//      - fileSize: int (required, 0..52428800 bytes)
+//      - storageMode: string (required, 'storage', 'inline', or 'url')
+//      - downloadUrl: string (required, 0..1000 chars; >= 8 and https://... if storageMode in ['storage', 'url'])
+//      - storagePath: string (required, 0..300 chars)
+//      - pdfBase64: string (required, 0..900000 chars; >= 10 if 'inline', empty string otherwise)
 //      - createdAt: timestamp (required, immutable)
 //
 // 7. Collections: trackerData/{uid} and revisionData/{uid}
 //    Document ID: {uid}
 //    Visibility: Legacy study-tracker.html owner-only migration collections (max 500 keys)
+//
+// 8. Collection: admins
+//    Document ID: {uid} (created manually by project owner in Firebase Console; never client-writable)
+//    Visibility: Get allowed for owner ({uid} == request.auth.uid) only; list/create/update/delete denied
+//    Fields:
+//      - uid: string (required, == {uid})
+//      - username: string (required, 3..24 chars)
+//      - email: string (required, admin's real email for Email OTP)
+//      - active: bool (required, true to enable admin read privileges)
+//      - emailjsServiceId: string (optional, EmailJS service ID for OTP delivery)
+//      - emailjsTemplateId: string (optional, EmailJS template ID for OTP delivery)
+//      - emailjsPublicKey: string (optional, EmailJS public key for OTP delivery)
+//      - otpWebhookUrl: string (optional, webhook URL for OTP delivery)
 //
 // =============================================================================
 
@@ -165,6 +183,12 @@ service cloud.firestore {
         isValidSemId(semId) &&
         exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
         userSemester() == int(semId);
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true;
     }
 
     // =========================================================================
@@ -308,10 +332,11 @@ service cloud.firestore {
         data.createdAtMs > 0;
     }
 
-    function isValidRevisionItem(data, semId) {
+    function isValidPdfDoc(data, semId) {
       let allowed = [
-        'uid', 'authorName', 'semester', 'subjectCode', 'unitIndex',
-        'itemType', 'question', 'answer', 'isShared', 'createdAt'
+        'uid', 'uploadedBy', 'semester', 'subjectCode', 'unitIndex',
+        'pdfType', 'title', 'fileName', 'fileSize', 'storageMode',
+        'downloadUrl', 'storagePath', 'pdfBase64', 'createdAt'
       ];
       return hasOnlyAllowedFields(allowed) &&
         hasRequiredFields(allowed) &&
@@ -319,19 +344,33 @@ service cloud.firestore {
         data.uid == request.auth.uid &&
         data.uid.size() >= 1 &&
         data.uid.size() <= 128 &&
-        validStringLength('authorName', 2, 80) &&
+        validStringLength('uploadedBy', 2, 80) &&
         data.semester is int &&
         data.semester == int(semId) &&
         validStringLength('subjectCode', 1, 20) &&
         data.subjectCode.matches('^[a-z0-9_-]+$') &&
         data.unitIndex is int &&
-        data.unitIndex >= 0 &&
+        data.unitIndex >= -1 &&
         data.unitIndex <= 4 &&
-        data.itemType is string &&
-        data.itemType in ['pyq', 'important'] &&
-        validStringLength('question', 1, 1000) &&
-        validStringLength('answer', 1, 4000) &&
-        data.isShared is bool &&
+        data.pdfType is string &&
+        data.pdfType in ['pyq', 'important'] &&
+        validStringLength('title', 1, 140) &&
+        validStringLength('fileName', 1, 180) &&
+        data.fileSize is int &&
+        data.fileSize >= 0 &&
+        data.fileSize <= 52428800 &&
+        data.storageMode is string &&
+        data.storageMode in ['storage', 'inline', 'url'] &&
+        validStringLength('downloadUrl', 0, 1000) &&
+        validStringLength('storagePath', 0, 300) &&
+        validStringLength('pdfBase64', 0, 900000) &&
+        (
+          (data.storageMode == 'inline' && data.pdfBase64.size() >= 10) ||
+          (data.storageMode in ['storage', 'url'] &&
+           data.pdfBase64 == '' &&
+           data.downloadUrl.size() >= 8 &&
+           data.downloadUrl.matches('^https://.*'))
+        ) &&
         data.createdAt is timestamp;
     }
 
@@ -343,10 +382,16 @@ service cloud.firestore {
     // Collection Rules
     // =========================================================================
 
-    // Private student profile (contains PII; owner-only get/create/update)
-    match /users/{uid} {
+    // Manually provisioned admin records (never client-writable or listable)
+    match /admins/{uid} {
       allow get: if isOwner(uid);
-      allow list: if false;
+      allow list, create, update, delete: if false;
+    }
+
+    // Student profile (contains PII; owner-only write, owner or active admin read)
+    match /users/{uid} {
+      allow get: if isOwner(uid) || isAdmin();
+      allow list: if isAdmin();
       allow create: if isOwner(uid) &&
         uidUnchanged() &&
         isValidUser(request.resource.data, uid);
@@ -362,7 +407,7 @@ service cloud.firestore {
 
       // Class roster & scoreboard stats (NO PII)
       match /members/{uid} {
-        allow read: if inSemester(semId);
+        allow read: if inSemester(semId) || isAdmin();
         allow create: if isOwner(uid) &&
           inSemester(semId) &&
           uidUnchanged() &&
@@ -378,7 +423,7 @@ service cloud.firestore {
 
       // Per-user private syllabus topic progress
       match /progress/{uid} {
-        allow read: if isOwner(uid) && inSemester(semId);
+        allow read: if (isOwner(uid) && inSemester(semId)) || isAdmin();
         allow create: if isOwner(uid) &&
           inSemester(semId) &&
           isValidProgress(request.resource.data);
@@ -391,7 +436,7 @@ service cloud.firestore {
 
       // Immutable unit quiz attempt logs
       match /quizAttempts/{attemptId} {
-        allow read: if inSemester(semId);
+        allow read: if inSemester(semId) || isAdmin();
         allow create: if inSemester(semId) &&
           uidUnchanged() &&
           isValidQuizAttempt(request.resource.data, semId);
@@ -407,21 +452,15 @@ service cloud.firestore {
         allow update, delete: if false;
       }
 
-      // Shared and private PYQs / Very Important Q&As
-      match /revision/{itemId} {
-        allow read: if inSemester(semId) &&
-          (resource.data.isShared == true || isDocOwner());
-        allow create: if inSemester(semId) &&
+      // Admin-uploaded PYQs & Important Questions PDFs (read by semester students & admins)
+      match /pdfs/{pdfId} {
+        allow read: if inSemester(semId) || isAdmin();
+        allow create: if isAdmin() &&
+          isValidSemId(semId) &&
           uidUnchanged() &&
-          isValidRevisionItem(request.resource.data, semId);
-        allow update: if inSemester(semId) &&
-          isDocOwner() &&
-          uidNotModified() &&
-          areImmutableFieldsUnchanged([
-            'uid', 'semester', 'subjectCode', 'unitIndex', 'itemType', 'createdAt'
-          ]) &&
-          isValidRevisionItem(request.resource.data, semId);
-        allow delete: if inSemester(semId) && isDocOwner();
+          isValidPdfDoc(request.resource.data, semId);
+        allow update: if false;
+        allow delete: if isAdmin() && isValidSemId(semId);
       }
     }
 

@@ -1,0 +1,41 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidSem(semId) {
+      return semId in ['1', '2', '3', '4', '5', '6'];
+    }
+
+    function isActiveAdmin() {
+      return isSignedIn() &&
+        firestore.exists(/databases/(default)/documents/admins/$(request.auth.uid)) &&
+        firestore.get(/databases/(default)/documents/admins/$(request.auth.uid)).data.active == true;
+    }
+
+    function isStudentInSemester(semId) {
+      return isSignedIn() &&
+        isValidSem(semId) &&
+        firestore.exists(/databases/(default)/documents/users/$(request.auth.uid)) &&
+        firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.semester == int(semId);
+    }
+
+    match /studyPdfs/{semId}/{allPaths=**} {
+      allow read: if isValidSem(semId) && (isStudentInSemester(semId) || isActiveAdmin());
+      allow write: if isValidSem(semId) && isActiveAdmin() && (
+        request.resource == null ||
+        (
+          request.resource.size <= 52428800 &&
+          request.resource.contentType == 'application/pdf'
+        )
+      );
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
